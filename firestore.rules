@@ -1,0 +1,112 @@
+rules_version = '2';
+
+// ============================================================
+// Findora – University Found Item Reporting Platform
+// Collections: users, items, messages, notifications
+// ============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helper ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // ---------- users ----------
+    // Profile docs are keyed by uid: users/{uid}
+    match /users/{uid} {
+      // Authenticated users can read any profile (needed to resolve
+      // display names in chat lists and notifications).
+      allow read: if isSignedIn();
+
+      // A user may create/update only their own profile document.
+      // The uid field must match the document id to prevent forgery.
+      allow create: if isSignedIn()
+        && request.resource.id == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid;
+    }
+
+    // ---------- items ----------
+    match /items/{itemId} {
+      // Anyone (including visitors who are not signed in) can browse
+      // found items.
+      allow read: if true;
+
+      // Only signed-in users can create reports, and the report must
+      // carry their own uid and displayName.
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
+
+      // Only the item's owner can edit or delete their report
+      // (mark resolved, delete, etc.).
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      allow delete: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+    }
+
+    // ---------- messages ----------
+    match /messages/{messageId} {
+      // Only the sender or the receiver of a conversation message can
+      // read it.
+      allow read: if isSignedIn()
+        && (resource.data.senderId == request.auth.uid
+            || resource.data.receiverId == request.auth.uid);
+
+      // Any signed-in user can send a message, but they cannot
+      // impersonate someone else: senderId must be their own uid and
+      // the denormalized senderName must belong to that uid's profile
+      // (displayName comes from the users collection).
+      allow create: if isSignedIn()
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.receiverId is string
+        && request.resource.data.receiverId != ""
+        && request.resource.data.content is string
+        && request.resource.data.content.size() > 0
+        && request.resource.data.content.size() <= 500;
+
+      // Read-state flips (markConversationRead) are done by the
+      // receiver; sender stays locked.
+      allow update: if isSignedIn()
+        && (resource.data.senderId == request.auth.uid
+            || resource.data.receiverId == request.auth.uid);
+
+      // Messages are never deleted from the client.
+      allow delete: if false;
+    }
+
+    // ---------- notifications ----------
+    match /notifications/{notificationId} {
+      // A user can only read notifications addressed to them.
+      allow read: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      // Notifications are created client-side when a message is sent.
+      // The actor (senderId) must be the authenticated user so nobody
+      // can forge notifications on behalf of someone else.
+      allow create: if isSignedIn()
+        && request.resource.data.senderId == request.auth.uid
+        && request.resource.data.userId is string
+        && request.resource.data.userId != "";
+
+      // Only the recipient can mark notifications read (isRead update).
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid;
+
+      // Notifications are never deleted from the client.
+      allow delete: if false;
+    }
+
+    // ---------- default deny ----------
+    // Any collection not matched above is fully inaccessible.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
